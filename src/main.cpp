@@ -154,9 +154,9 @@ static bool tryBegin(uint32_t freq)
     SPI.end();
     delay(30);
 
-    pinMode(SD_CS, OUTPUT);
-    digitalWrite(SD_CS, HIGH);
-    pinMode(SD_MISO, INPUT_PULLUP);
+    pinMode(SD_CS_PIN, OUTPUT);
+    digitalWrite(SD_CS_PIN, HIGH);
+    pinMode(SD_MISO_PIN, INPUT_PULLUP);
     SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
     delay(10);
 
@@ -251,7 +251,7 @@ void setup()
     lcd.setRotation(1);
     lcd.setBrightness(180);
     lcd.setTextSize(1);
-    lcd.setFont(&fonts::Font0);
+    lcd.setFont(&fonts::Font0);  // lgfx_fonts.hpp does `using namespace fonts` globally
     lcdReady = true;
 
     pinMode(BTN_PIN, INPUT_PULLUP);
