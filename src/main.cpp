@@ -145,23 +145,41 @@ static int logToSerial(const char *fmt, va_list args)
 }
 
 // ---------------------------------------------------------------- probe
-static const uint32_t FREQS[] = {400000, 1000000, 4000000, 10000000, 20000000};
+static const uint32_t FREQS[] = {400000, 1000000, 2000000, 4000000, 10000000, 20000000};
 static const int FREQ_COUNT = sizeof(FREQS) / sizeof(FREQS[0]);
 
-static bool tryBegin(uint32_t freq)
+// freq == 0 means "call SD.begin() the way USBArmyKnife does", i.e. library default.
+// vendorSeq reproduces USBArmyKnife exactly: no pinMode()/CS drive before the bus
+// is initialised, only an INPUT_PULLUP on MISO. That difference is the hypothesis
+// under test, so it must be selectable rather than always improved on.
+static bool probeAt(const char *tag, uint32_t freq, bool vendorSeq)
 {
     SD.end();
     SPI.end();
-    delay(30);
+    delay(40);
 
-    pinMode(SD_CS_PIN, OUTPUT);
-    digitalWrite(SD_CS_PIN, HIGH);
+    if (!vendorSeq)
+    {
+        pinMode(SD_CS_PIN, OUTPUT);
+        digitalWrite(SD_CS_PIN, HIGH);
+    }
     pinMode(SD_MISO_PIN, INPUT_PULLUP);
     SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
     delay(10);
 
-    bool ok = SD.begin(SD_CS_PIN, SPI, freq, "/sd", 5, false);
-    say(String("  -> ") + (ok ? "OK" : "FAIL") + " @" + String(freq / 1000) + "kHz");
+    bool ok = (freq == 0)
+                  ? SD.begin(SD_CS_PIN)
+                  : SD.begin(SD_CS_PIN, SPI, freq, "/sd", 5, false);
+
+    String line = String(tag) + (ok ? " OK" : " FAIL");
+    if (ok)
+    {
+        uint8_t t = SD.cardType();
+        const char *n = t == CARD_MMC ? "MMC" : t == CARD_SD ? "SDSC"
+                        : t == CARD_SDHC ? "SDHC" : t == CARD_NONE ? "NONE" : "?";
+        line += String(" ") + n + " " + String((unsigned long)(SD.cardSize() / (1024ULL * 1024ULL))) + "MB";
+    }
+    say(line);
     return ok;
 }
 
@@ -187,47 +205,34 @@ static void listRoot()
 static void runDiag()
 {
     g_count = 0;
-    say(String("run #") + String(millis() / 1000) + "s");
+    say(String("--- run #") + String(millis() / 1000) + "s ---");
 
-    // Re-seat detection: CS/MISO float high on an empty socket.
     pinMode(SD_CS_PIN, INPUT);
     pinMode(SD_MISO_PIN, INPUT);
     delay(2);
     say(String("idle CS=") + digitalRead(SD_CS_PIN) + " MISO=" + digitalRead(SD_MISO_PIN));
 
-    bool ok = false;
-    for (int i = 0; i < FREQ_COUNT && !ok; i++)
-        ok = tryBegin(FREQS[i]);
-
-    if (!ok)
+    // A: byte-for-byte the USBArmyKnife sequence, library default clock (4 MHz).
+    bool vendorOk = probeAt("A mknife 4M", 0, true);
+    // B: identical clock, but CS is driven high before the bus starts.
+    bool csOk = probeAt("B cs-high 4M", 4000000, false);
+    // C: clock sweep, CS driven high.
+    for (int i = 0; i < FREQ_COUNT; i++)
     {
-        // One more attempt asking the driver to format if the card has no
-        // usable partition table. This is the same path the UI's "format"
-        // button takes, done here so the serial log records the error code.
-        say("try format_if_empty");
-        SD.end();
-        SPI.end();
-        delay(30);
-        pinMode(SD_MISO_PIN, INPUT_PULLUP);
-        SPI.begin(SD_SCLK_PIN, SD_MISO_PIN, SD_MOSI_PIN, SD_CS_PIN);
-        ok = SD.begin(SD_CS_PIN, SPI, 4000000, "/sd", 5, true);
-        say(String("  -> ") + (ok ? "OK" : "FAIL") + " format");
+        char tag[24];
+        snprintf(tag, sizeof(tag), "C %lukHz", (unsigned long)(FREQS[i] / 1000));
+        probeAt(tag, FREQS[i], false);
     }
 
-    if (ok)
-    {
-        uint8_t type = SD.cardType();
-        const char *name = type == CARD_MMC ? "MMC" : type == CARD_SD ? "SDSC"
-                            : type == CARD_SDHC ? "SDHC" : type == CARD_NONE ? "NONE" : "?";
-        uint64_t mb = SD.cardSize() / (1024ULL * 1024ULL);
-        say(String("RESULT: OK ") + name + " " + String((unsigned long)mb) + "MB");
-        say(String("used ") + String((unsigned long)(SD.usedBytes() / 1024ULL)) + "KB");
-        listRoot();
-    }
+    if (vendorOk)
+        say("RESULT: vendor seq works");
+    else if (csOk)
+        say("RESULT: fails only without CS high -> pin/CS init bug");
     else
-    {
-        say("RESULT: FAIL no mount");
-    }
+        say("RESULT: 4MHz fails, see C rows");
+
+    if (probeAt("D final 1M", 1000000, false))
+        listRoot();
 }
 
 // ---------------------------------------------------------------- setup/loop
@@ -275,7 +280,7 @@ void loop()
     }
     lastBtn = btn;
 
-    if (millis() - lastRun > 15000)
+    if (millis() - lastRun > 20000)
     {
         runDiag();
         lastRun = millis();
