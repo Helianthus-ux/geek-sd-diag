@@ -1,0 +1,54 @@
+name: Build SD diagnostic
+
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}-sd-diag
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Build
+        run: |
+          pio run --environment geek-sd-diag
+          mkdir -p out
+          BUILD=.pio/build/geek-sd-diag
+          cp $BUILD/firmware.bin $BUILD/firmware.elf $BUILD/bootloader.bin $BUILD/partitions.bin out/
+          ls -lh out/
+
+      - name: Merge single flash image
+        run: |
+          pip install "esptool==4.8.1"
+          BOOTAPP=$(find ~/.platformio/packages -name boot_app0.bin | head -n 1)
+          echo "boot_app0.bin: $BOOTAPP"
+          python -m esptool --chip esp32s3 merge_bin \
+            -o out/geek-sd-diag-merged.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 16MB \
+            0x0 out/bootloader.bin \
+            0x8000 out/partitions.bin \
+            0xe000 "$BOOTAPP" \
+            0x10000 out/firmware.bin
+          ls -lh out/geek-sd-diag-merged.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geek-sd-diag
+          path: out/
+          if-no-files-found: error
